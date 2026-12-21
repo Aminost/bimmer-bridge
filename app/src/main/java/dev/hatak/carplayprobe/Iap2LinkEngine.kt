@@ -94,6 +94,8 @@ class Iap2LinkEngine(
     private var requestedWifi = false
 
     /** Message ids the car declared it accepts from the phone (its IdentificationInformation, param 7). */
+    // BimmerBridge: the car's External Accessory protocol id for "com.bmw.carplay" (identification param 0x0a), if any.
+    @Volatile private var bmwCarplayEaId: Int? = null
     @Volatile var carAccepts: Set<Int> = emptySet()
         private set
 

@@ -76,3 +76,23 @@ See [BUILD.md](BUILD.md) – GitHub Actions → **Build** → **Run workflow** �
 ## Sources
 - Upstream: https://github.com/hatak30/cp-bridge (GPL-3.0)
 - Protocol references: MHI2Q_WiFi_CarPlay, AllPlay, AARE wiki, Oligo "Pwn My Ride" (iAP2 over BT → Wi-Fi handoff)
+
+## 8. F44 Entry Evo (Alpine, TT-002.134.001) – findings from car logs
+
+| Test | Version | Result |
+|---|---|---|
+| Car → phone iAP2, identification + MFi auth | all | ✅ works |
+| Identification = **BMW profile A** (14 sent msgs, EA `com.bmw.a4a…a4a15` + `com.bmw.carplay`, no 0x5702/0x5703) | all | ⚠️ the BMW-Apps profile, not wireless CarPlay |
+| 0x5702 Wi-Fi request | ≤0.3.4 | acked, never answered, car hangs up ~15 s later |
+| Phone as client to car UUID `…decacaff` (+ detect first) | 0.3.1 | car accepts, stays silent |
+| EA session `com.bmw.carplay` | 0.3.4 | acked, silent |
+| DeviceUUIDUpdate 0x4E0C, no 0x5702 | 0.3.5 | pending |
+| Full real-iPhone greeting burst after 0xAA05 (4E0C/4E0A/4E0B/4E09/4E0D=1/4E0E MAC) then 0x5702 | 0.3.6 | pending |
+
+Background (cardeck project, docs/PROTOCOL-NOTES.md §9j): BMW head units alternate between
+**profile A** (BMW Apps) and **profile B** (wireless CarPlay: lists 0x5703/0xAA06, EA `com.bmw.carplay`,
+extra "<car> Wifi" identity). Only B hands over Wi-Fi. A real iPhone sends its device notifications
+immediately after 0xAA05; capability lists prove presence, not absence (unlisted 0x4E0D/0x4E0E are acked).
+
+If the car never switches to profile B: capture a real iPhone pairing (Bluetooth logging profile + sysdiagnose)
+to see what the iPhone does differently.

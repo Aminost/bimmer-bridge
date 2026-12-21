@@ -12,8 +12,13 @@ tuned for a **BMW 2 Series Gran Coupé F44 (218i, Live Cockpit Plus / iDrive 7)*
         screen video + audio  ─────────────►   touch, knob, mic ◄──
 ```
 
-> ⚠️ Early software. Upstream confirms it on a BMW i8 (iDrive 6). **iDrive 7 (F44) is untested.**
+> ⚠️ Early software. Upstream reports success on a BMW i8 (iDrive 6). **This F44 connection is not yet confirmed working.**
 > Set it up while parked. Don't operate the phone while driving.
+>
+> [Current investigation and experimental fixes](docs/CARPLAY-EVIDENCE.md):
+> phone identity, network-scoped discovery and control-listener startup.
+> An Apple Bluetooth vendor-ID gate has not been proven. ESP8266 boards cannot
+> provide a Bluetooth bridge.
 
 ---
 
@@ -30,15 +35,20 @@ tuned for a **BMW 2 Series Gran Coupé F44 (218i, Live Cockpit Plus / iDrive 7)*
 
 ## 📲 Install
 
-1. Download the latest APK from **Actions → Build → (latest run) → Artifacts → `BimmerBridge-debug`**.
+1. Open **[Releases](https://github.com/Aminost/bimmer-bridge/releases)** and download the `BimmerBridge-<version>-experimental.apk` asset directly on your phone. For untagged builds, use **Actions → Build → Artifacts → `BimmerBridge-debug`** and extract the APK from the ZIP.
 2. On the phone: allow installs from this source, install the APK.
 3. Requirements: **Android 12+**, Bluetooth and Wi-Fi on, battery optimisation **off** for the app.
 
 Build it yourself: see [docs/BUILD.md](docs/BUILD.md).
 
+Experimental releases use a CI-generated debug signing key, not a stable production
+key. An older or locally built APK may require uninstalling first; preserve your
+settings because uninstalling deletes app data. Prereleases are installed manually,
+not through the app's stable-release updater.
+
 ## 🚗 First connection (F44)
 
-1. App: pick **Mirror phone** → **Start**.
+1. App: check/save **Phone's Bluetooth address** (your actual phone's address, not Wi-Fi or a sample), then pick **Mirror phone** → **Start**.
 2. iDrive: *Mobile devices* → *Connect new device* → **Apple CarPlay** → select the phone.
 3. Confirm the **same passkey** on car and phone.
 4. Phone: tap **Connect** on the Wi-Fi dialog (≈25 s window).

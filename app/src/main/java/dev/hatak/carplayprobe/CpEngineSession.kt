@@ -1,8 +1,13 @@
 package dev.hatak.carplayprobe
 
 import android.content.Context
+import android.net.Network
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import java.net.Inet4Address
 import java.util.concurrent.Executors
 import kotlin.concurrent.thread
 
@@ -12,8 +17,7 @@ import kotlin.concurrent.thread
  * iAP2 + Wi-Fi join get the phone onto the car's AP; this then advertises the phone, finds the car, and
  * hands off to the engine, feeding it the [ScreenEncoder] H.264.
  *
- * Triggered by the `engineCp` flag (ProbeService), parallel to the box path. First car-gated bring-up
- * of the engine (ALTERNATIVE_ENGINE.md stages 1-4); the box path stays the default.
+ * Uses the joined car Network explicitly for discovery on Android 13 and later.
  */
 object CpEngineSession {
     @Volatile private var handle = 0L
@@ -26,27 +30,42 @@ object CpEngineSession {
     private var advertiser: NsdCarplayAdvertiser? = null
     private var nsd: NsdManager? = null
     private var discovery: NsdManager.DiscoveryListener? = null
+    private var generation = 0L
+    private var connecting = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var discoveryTimeout: Runnable? = null
 
     /** Called once the phone is on the car's Wi-Fi (process bound to that network). */
-    fun start(ctx: Context, deviceId: String, logFn: (String) -> Unit) {
+    @Synchronized
+    fun start(ctx: Context, deviceId: String, network: Network, logFn: (String) -> Unit) {
         if (started) { logFn("cpengine: already running"); return }
         started = true
+        val session = ++generation
         log = logFn
-        log("cpengine: starting — advertising _carplay-ctrl and browsing for the car")
+        log("cpengine: starting on car network=$network with Bluetooth identity=$deviceId")
+        CarStatus.set("On the car's Wi-Fi - discovering CarPlay")
+        if (!prepare(ctx, deviceId)) {
+            CarStatus.set("CarPlay startup failed. Save the log, then stop and retry.")
+            stop()
+            return
+        }
 
         // Advertise the phone's _carplay-ctrl so the car connects to our :49431 listener during pairing.
-        runCatching { NsdCarplayAdvertiser(ctx, log).also { it.register(49431, deviceId); advertiser = it } }
+        runCatching { NsdCarplayAdvertiser(ctx, log, network).also { it.register(49431, deviceId); advertiser = it } }
             .onFailure { log("cpengine: advertise failed: $it") }
 
         // Browse for the car's _airplay._tcp (port 7000) and connect the engine to the first one found.
         val mgr = ctx.getSystemService(Context.NSD_SERVICE) as? NsdManager
-        if (mgr == null) { log("cpengine: NsdManager unavailable"); return }
+        if (mgr == null) { log("cpengine: NsdManager unavailable"); stop(); return }
         val app = ctx.applicationContext
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(t: String) { log("cpengine: browsing $t") }
             override fun onServiceFound(info: NsdServiceInfo) {
-                log("cpengine: found '${info.serviceName}' ${info.serviceType}")
-                resolve(mgr, info, app, deviceId)
+                synchronized(this@CpEngineSession) {
+                    if (!started || session != generation) return
+                    log("cpengine: found '${info.serviceName}' ${info.serviceType}")
+                    resolve(mgr, info, app, deviceId, session)
+                }
             }
             override fun onServiceLost(info: NsdServiceInfo) {}
             override fun onDiscoveryStopped(t: String) {}
@@ -54,61 +73,115 @@ object CpEngineSession {
             override fun onStopDiscoveryFailed(t: String, e: Int) {}
         }
         nsd = mgr; discovery = listener
-        runCatching { mgr.discoverServices("_airplay._tcp", NsdManager.PROTOCOL_DNS_SD, listener) }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= 33) {
+                mgr.discoverServices("_airplay._tcp", NsdManager.PROTOCOL_DNS_SD, network, ctx.mainExecutor, listener)
+            } else {
+                log("cpengine: Android 12 uses unscoped NSD; process binding alone does not scope system discovery")
+                mgr.discoverServices("_airplay._tcp", NsdManager.PROTOCOL_DNS_SD, listener)
+            }
+        }
             .onFailure { log("cpengine: discoverServices threw $it") }
+        discoveryTimeout = Runnable {
+            synchronized(this@CpEngineSession) {
+                if (started && session == generation && !connecting) {
+                    log("cpengine: no resolved car service after 30s; this is NOT proof of an Apple-vendor gate. Check identity, network discovery and Bluetooth negotiation.")
+                    CarStatus.set("Car Wi-Fi joined; no CarPlay service resolved yet. Save the log.")
+                }
+            }
+        }.also { mainHandler.postDelayed(it, 30_000) }
     }
 
     @Volatile private var resolving = false
-    private fun resolve(mgr: NsdManager, info: NsdServiceInfo, ctx: Context, deviceId: String) {
-        if (handle != 0L || resolving) return      // one car, one resolve (NsdManager dislikes concurrent)
+    private fun resolve(mgr: NsdManager, info: NsdServiceInfo, ctx: Context, deviceId: String, session: Long) {
+        if (connecting || resolving) return
         resolving = true
         val l = object : NsdManager.ResolveListener {
-            override fun onResolveFailed(i: NsdServiceInfo, e: Int) { resolving = false; log("cpengine: resolve failed $e") }
+            override fun onResolveFailed(i: NsdServiceInfo, e: Int) {
+                synchronized(this@CpEngineSession) {
+                    if (session != generation) return
+                    resolving = false
+                    log("cpengine: resolve failed $e")
+                }
+            }
             override fun onServiceResolved(r: NsdServiceInfo) {
-                resolving = false
-                @Suppress("DEPRECATION")
-                val host = r.host?.hostAddress ?: return
-                if (handle != 0L) return
-                log("cpengine: car resolved -> $host:${r.port}")
-                connect(ctx, deviceId, host)
+                synchronized(this@CpEngineSession) {
+                    if (!started || session != generation) return
+                    resolving = false
+                    @Suppress("DEPRECATION")
+                    val address = if (Build.VERSION.SDK_INT >= 34) {
+                        r.hostAddresses.firstOrNull { it is Inet4Address }
+                    } else {
+                        r.host?.takeIf { it is Inet4Address }
+                    }
+                    val host = address?.hostAddress
+                    if (host == null || r.port !in 1..65535) {
+                        log("cpengine: resolved service has no usable IPv4 address/port (native engine requires IPv4)")
+                        return
+                    }
+                    if (connecting) return
+                    log("cpengine: car resolved -> $host:${r.port}")
+                    connect(ctx, deviceId, host, r.port)
+                }
             }
         }
         runCatching { mgr.resolveService(info, l) }.onFailure { resolving = false; log("cpengine: resolveService threw $it") }
     }
 
     /** Desk test: connect straight to a known host[:port] (e.g. the Mac fake car), skipping discovery. */
+    @Synchronized
     fun connectDirect(ctx: Context, deviceId: String, hostPort: String, logFn: (String) -> Unit) {
+        if (started) { logFn("cpengine: already running; stop before a direct connection"); return }
         log = logFn
+        started = true
+        ++generation
         val host = hostPort.substringBefore(':')
         val port = hostPort.substringAfter(':', "7000").toIntOrNull() ?: 7000
         log("cpengine: direct connect to $host:$port (desk test)")
         connect(ctx.applicationContext, deviceId, host, port)
     }
 
-    private fun connect(ctx: Context, deviceId: String, host: String, port: Int = 7000) {
-        handle = runCatching { NativeEngine.create(deviceId, "iPhone9,4") }.getOrDefault(0L)
-        if (handle == 0L) { log("cpengine: engine create failed"); return }
+    private fun prepare(ctx: Context, deviceId: String): Boolean {
+        handle = try { NativeEngine.create(deviceId, "iPhone9,4") } catch (e: LinkageError) {
+            log("cpengine: native engine unavailable: $e"); 0L
+        }
+        if (handle == 0L) { log("cpengine: engine create failed"); return false }
+        if (NativeEngine.listen(handle) != 0) {
+            log("cpengine: control listener failed; not advertising a closed port")
+            return false
+        }
         carDisplay = null
         ScreenEncoder.appContext = ctx
         appCtx = ctx.applicationContext
+        return true
+    }
+
+    private fun connect(ctx: Context, deviceId: String, host: String, port: Int = 7000) {
+        if (connecting) return
+        if (handle == 0L && !prepare(ctx, deviceId)) { stop(); return }
+        connecting = true
+        val h = handle
+        val session = generation
+        discoveryTimeout?.let { mainHandler.removeCallbacks(it) }; discoveryTimeout = null
         thread(name = "cpengine-connect") {
-            val rc = runCatching { NativeEngine.connect(handle, host, port) }.getOrDefault(-99)
-            log("cpengine: connect($host:7000) rc=$rc")
-            if (rc == 0) {
-                // Session is up through RECORD; route video, audio and the car mic to the engine, then
-                // start the encoder (which also starts the content + audio per ContentMode), at the size the car
-                // reported: the i8 says 1280x480; iDrive 6 without full-screen coding gives CarPlay only part
-                // of its screen (G31 user report 2026-10-29) and a fixed 1280x480 picture would be squeezed.
-                ScreenEncoder.engineHandle = handle
-                AudioCapture.engineHandle = handle
-                val (w, h) = encodeSize(carDisplay)
-                log("cpengine: car screen ${carDisplay?.let { "${it.first}x${it.second}" } ?: "not reported"} -> encoding ${w}x$h")
-                ScreenEncoder.width = w; ScreenEncoder.height = h
-                runCatching { ScreenEncoder.start(w, h) }.onFailure { log("cpengine: encoder start failed $it") }
-                // Connected + streaming now: keep the screen on so Android honours the Wi-Fi low-latency lock
-                // for the drive. Released when the session ends (pauseSession/stopServer -> holdWifiAwake(false)).
-                runCatching { ProbeService.instance?.keepScreenOn(true) }
-                log("cpengine: session up — streaming screen, audio + touch routed to the engine")
+            val rc = runCatching { NativeEngine.connect(h, host, port) }
+                .onFailure { log("cpengine: connect threw $it") }.getOrDefault(-99)
+            synchronized(this@CpEngineSession) {
+                if (!started || session != generation || h != handle) return@thread
+                log("cpengine: connect($host:$port) rc=$rc")
+                if (rc == 0) {
+                    ScreenEncoder.engineHandle = h
+                    AudioCapture.engineHandle = h
+                    val (width, height) = encodeSize(carDisplay)
+                    log("cpengine: car screen ${carDisplay?.let { "${it.first}x${it.second}" } ?: "not reported"} -> encoding ${width}x$height")
+                    ScreenEncoder.width = width; ScreenEncoder.height = height
+                    runCatching { ScreenEncoder.start(width, height) }.onFailure { log("cpengine: encoder start failed $it") }
+                    runCatching { ProbeService.instance?.keepScreenOn(true) }
+                    log("cpengine: session up — streaming screen, audio + touch routed to the engine")
+                } else {
+                    CarStatus.set("CarPlay handshake failed (code $rc). Save the log, then stop and retry.")
+                    stop()
+                }
             }
         }
     }
@@ -186,7 +259,11 @@ object CpEngineSession {
     }
 
     /** Tear the session down completely (engine, Bonjour advert, browse) so the next start() is clean. */
+    @Synchronized
     fun stop() {
+        ++generation
+        connecting = false
+        discoveryTimeout?.let { mainHandler.removeCallbacks(it) }; discoveryTimeout = null
         val wasRunning = started
         val h = handle; handle = 0L; ScreenEncoder.engineHandle = 0L; AudioCapture.engineHandle = 0L
         // First make every engine call return (sends blocked on a dying link, the iAP2 link's own sends), so the

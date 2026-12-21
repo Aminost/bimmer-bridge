@@ -397,9 +397,7 @@ internal fun BtAddressCard(enabled: Boolean) {
     val detected = remember { ProbeService.detectedBtMac(ctx) }
     val hidden = detected == null
     var useManual by remember { mutableStateOf(hidden || ProbeService.useManualBtMac(ctx)) }
-    // Nothing typed yet on a phone that hides it: offer the address we already know for this model.
-    val known = remember { if (hidden) ProbeService.overrideBtMac() else null }
-    var input by remember { mutableStateOf(if (useManual) ProbeService.manualBtMac(ctx) ?: known ?: "" else detected ?: "") }
+    var input by remember { mutableStateOf(if (useManual) ProbeService.manualBtMac(ctx) ?: "" else detected ?: "") }
     var saved by remember { mutableStateOf(ProbeService.manualBtMac(ctx)) }
     var error by remember { mutableStateOf<String?>(null) }
 
@@ -407,15 +405,14 @@ internal fun BtAddressCard(enabled: Boolean) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             CardHeader(R.drawable.ic_status_bluetooth, "Phone's Bluetooth address", "How the car recognises your phone") {
                 when {
-                    hidden && saved == null -> StatusChip(if (known != null) "Please check" else "Needed", false)
+                    useManual && saved == null -> StatusChip("Needed", false)
                     useManual -> StatusChip("Typed", true)
                     else -> StatusChip("Found", true)
                 }
             }
             if (hidden && saved == null) Banner(
-                if (known != null) "Your phone doesn't let apps read it. The address known for this phone model is " +
-                    "filled in: check it matches your phone and tap Save."
-                else "Your phone doesn't let apps read it, but the car needs it. Type it once below; it's saved for next time.",
+                "Your phone doesn't let apps read it. Enter this phone's Bluetooth address, not its Wi-Fi address " +
+                    "or an iPhone's address. Addresses are unique to each device, not each model.",
                 ok = false)
 
             if (!useManual) {

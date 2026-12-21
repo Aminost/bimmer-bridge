@@ -15,6 +15,7 @@
 #include "cp_tlv.h"
 
 #include <arpa/inet.h>
+#include <errno.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -190,8 +191,8 @@ static void stop_threads(cp_engine *e) {
     pthread_t as = e->th_audio_start; e->th_audio_start = 0;
     pthread_mutex_unlock(&e->audio_mx);
     if (as) pthread_join(as, NULL);      // unblocked by cp_rtsp_fail above
-    if (e->listen_fd >= 0) { close(e->listen_fd); e->listen_fd = -1; }
     if (e->th_listen)    pthread_join(e->th_listen, NULL);
+    if (e->listen_fd >= 0) { close(e->listen_fd); e->listen_fd = -1; }
     e->th_timing = e->th_keepalive = e->th_event = e->th_listen = 0;
     e->th_feedback = 0;
 }
@@ -202,25 +203,63 @@ static void *listen_loop(void *arg) {
     cp_engine *e = (cp_engine *)arg;
     struct timeval tv = { 1, 0 };
     setsockopt(e->listen_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    while (e->running || e->listen_fd >= 0) {
+    while (!__atomic_load_n(&e->stopping, __ATOMIC_SEQ_CST)) {
         struct sockaddr_in a; socklen_t al = sizeof a;
         int c = accept(e->listen_fd, (struct sockaddr *)&a, &al);
-        if (c < 0) { if (!e->running && e->listen_fd < 0) break; continue; }
+        if (c < 0) continue;
         struct timeval ct = { 2, 0 };
         setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &ct, sizeof ct);
-        char req[1024]; ssize_t n = recv(c, req, sizeof req - 1, 0);
-        if (n > 0) {
-            req[n] = 0;
-            englog(e, "listener: %.*s", (int)(strchr(req, '\r') ? strchr(req, '\r') - req : 0), req);
+        setsockopt(c, SOL_SOCKET, SO_SNDTIMEO, &ct, sizeof ct);
+        char req[4096] = {0};
+        size_t used = 0;
+        while (used < sizeof req - 1 && !strstr(req, "\r\n\r\n") &&
+               !__atomic_load_n(&e->stopping, __ATOMIC_SEQ_CST)) {
+            ssize_t n = recv(c, req + used, sizeof req - 1 - used, 0);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) break;
+            used += (size_t)n;
+            req[used] = 0;
         }
-        const char *ok = "RTSP/1.0 200 OK\r\nServer: AirPlay/620.8.2\r\nContent-Length: 0\r\n\r\n";
-        send(c, ok, strlen(ok), MSG_NOSIGNAL);
+        if (!strstr(req, "\r\n\r\n")) {
+            englog(e, "ctrl listener: incomplete or oversized request");
+            close(c);
+            continue;
+        }
+        char method[16], target[1024], version[16];
+        if (sscanf(req, "%15s %1023s %15s", method, target, version) != 3 ||
+            (strcmp(version, "HTTP/1.1") && strcmp(version, "HTTP/1.0") && strcmp(version, "RTSP/1.0"))) {
+            englog(e, "ctrl listener: invalid request line");
+            close(c);
+            continue;
+        }
+        const char *status = "200 OK";
+        if (strcmp(method, "GET")) status = "405 Method Not Allowed";
+        else if (strncmp(target, "/ctrl-int/1/connect", 19) ||
+                 (target[19] != '\0' && target[19] != '?')) status = "404 Not Found";
+        englog(e, "ctrl listener: %s /ctrl-int/1/connect %s -> %s", method, version, status);
+        char seq_header[40] = "";
+        const char *seq = strstr(req, "\r\nCSeq:");
+        unsigned sequence;
+        if (seq && sscanf(seq + 7, "%u", &sequence) == 1)
+            snprintf(seq_header, sizeof seq_header, "CSeq: %u\r\n", sequence);
+        char response[256];
+        int length = snprintf(response, sizeof response,
+            "%s %s\r\n%sServer: AirPlay/620.8.2\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            version, status, seq_header);
+        size_t sent = 0;
+        while (sent < (size_t)length) {
+            ssize_t n = send(c, response + sent, (size_t)length - sent, MSG_NOSIGNAL);
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) { englog(e, "ctrl listener: response send failed"); break; }
+            sent += (size_t)n;
+        }
         close(c);
     }
     return NULL;
 }
 
 static int start_listener(cp_engine *e) {
+    if (e->listen_fd >= 0) return 0;
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
     int one = 1; setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -231,9 +270,17 @@ static int start_listener(cp_engine *e) {
     if (listen(fd, 4) != 0) { close(fd); return -1; }
     e->listen_fd = fd;
     e->running = 1;
-    pthread_create(&e->th_listen, NULL, listen_loop, e);
+    if (pthread_create(&e->th_listen, NULL, listen_loop, e) != 0) {
+        close(fd); e->listen_fd = -1; e->running = 0;
+        return -1;
+    }
     englog(e, "ctrl listener up on :%d", e->cfg.listen_port ? e->cfg.listen_port : 49431);
     return 0;
+}
+
+int cp_engine_listen(cp_engine *e) {
+    if (!e || e->stopping) return -1;
+    return start_listener(e);
 }
 
 // Make every engine call return soon and fail from now on, without freeing anything: the app calls this
@@ -247,6 +294,7 @@ void cp_engine_shutdown(cp_engine *e) {
     if (e->ctrl) { cp_rtsp_fail(e->ctrl); shutdown(cp_rtsp_fd(e->ctrl), SHUT_RDWR); }
     if (e->screen_up && e->screen.fd >= 0) shutdown(e->screen.fd, SHUT_RDWR);   // a blocked video send returns
     if (e->event_fd >= 0) shutdown(e->event_fd, SHUT_RDWR);
+    if (e->listen_fd >= 0) shutdown(e->listen_fd, SHUT_RDWR);
 }
 
 void cp_engine_destroy(cp_engine *e) {
@@ -816,7 +864,7 @@ int cp_engine_connect(cp_engine *e, const cp_peer *peer) {
     cp_pair_init(&e->pair, seed, e->cfg.device_id ? e->cfg.device_id : "");
     cp_screen_init(&e->screen, &e->pair);
 
-    start_listener(e);   // up before pair-verify, when the car opens GET /ctrl-int/1/connect on it
+    if (cp_engine_listen(e) != 0) { englog(e, "ctrl listener failed"); return -8; }
 
     e->ctrl = cp_rtsp_connect(peer->host, peer->port);
     if (!e->ctrl) { englog(e, "connect %s:%u failed", peer->host, peer->port); return -1; }

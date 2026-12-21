@@ -81,6 +81,8 @@ typedef struct {
 // ---- lifecycle -----------------------------------------------------------------------------------
 
 cp_engine *cp_engine_create(const cp_config *cfg, const cp_callbacks *cb);
+// Open the control listener before publishing _carplay-ctrl. Safe to call again before connect.
+int        cp_engine_listen(cp_engine *);
 // Make every engine call return soon and fail from now on, without freeing: call it, wait until no thread
 // is inside the engine, then cp_engine_destroy (which calls it too).
 void       cp_engine_shutdown(cp_engine *);

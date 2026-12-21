@@ -146,6 +146,11 @@ JNIEXPORT jlong JNICALL NE(nativeCreate)(JNIEnv *env, jclass cls, jstring jdev, 
     return (jlong)(intptr_t)cp_engine_create(&cfg, &cb);
 }
 
+JNIEXPORT jint JNICALL NE(nativeListen)(JNIEnv *env, jclass cls, jlong h) {
+    (void)env; (void)cls;
+    return cp_engine_listen((cp_engine *)(intptr_t)h);
+}
+
 JNIEXPORT jint JNICALL NE(nativeConnect)(JNIEnv *env, jclass cls, jlong h, jstring jhost, jint port) {
     (void)cls;
     cp_engine *e = (cp_engine *)(intptr_t)h; if (!e) return -1;

@@ -62,34 +62,12 @@ class ProbeService : Service() {
         // ending can pause it in-process. See pauseSession / CarTouch.onSessionEnded.
         @Volatile var instance: ProbeService? = null
 
-        private val MAC_RE = Regex("([0-9A-F]{2}:){5}[0-9A-F]{2}")
-        private fun validMac(s: String?): String? = s?.uppercase()?.takeIf {
-            it.matches(MAC_RE) && it != "02:00:00:00:00:00" && it != "00:00:00:00:00:00"
-        }
-
-        // Last resort for phones that hide the BT MAC from apps entirely (no Settings key, no
-        // root): a per-device override, keyed at runtime by Build. The MAC is read once from the
-        // phone's Settings > About phone > Status > Bluetooth address. Add a device = one entry.
-        //   Honor Magic V2 (model VER-N49, device HNVER) = 94:32:C1:5E:DD:07
-        fun overrideBtMac(): String? = when {
-            Build.DEVICE.equals("HNVER", true) ||
-                Build.MODEL.replace('_', '-').equals("VER-N49", true) -> "94:32:C1:5E:DD:07"
-            // Samsung Galaxy S20 FE (SM-G780G, device r8q): Android 13 hides Settings "bluetooth_address" from apps too
-            Build.DEVICE.equals("r8q", true) || Build.MODEL.equals("SM-G780G", true) -> "F8:8F:07:45:52:34"
-            else -> null
-        }
-
-        private fun wlanMac(): String? = try {
-            java.net.NetworkInterface.getNetworkInterfaces().toList()
-                .firstOrNull { it.name == "wlan0" }?.hardwareAddress
-                ?.joinToString(":") { "%02X".format(it) }?.let { validMac(it) }
-        } catch (_: Exception) { null }
+        private fun validMac(s: String?): String? = BtIdentity.normalize(s)
 
         // The phone's own BT MAC via Settings.Secure/Global "bluetooth_address" — the only sources
         // that reliably return the REAL MAC or nothing (Samsung has it; Honor doesn't). We do NOT
         // use BluetoothAdapter.getAddress()/reflection: on redacting OEMs it returns a wrong but
-        // valid-looking MAC, which would silently bypass the per-device override. Returns null when
-        // the device hides it (then overrideBtMac is used).
+        // valid-looking MAC. If the device hides it, require the user to enter their own address.
         private fun btMac(ctx: Context): String? {
             try { validMac(android.provider.Settings.Secure.getString(ctx.contentResolver, "bluetooth_address"))?.let { return it } } catch (_: Exception) {}
             try { validMac(android.provider.Settings.Global.getString(ctx.contentResolver, "bluetooth_address"))?.let { return it } } catch (_: Exception) {}
@@ -101,11 +79,7 @@ class ProbeService : Service() {
         private const val KEY_MANUAL_MAC = "manual_bt_mac"
 
         /** Accepts "94:32:c1:5e:dd:07", "94-32-C1-5E-DD-07", "9432C15EDD07" (spaces ignored). */
-        fun normalizeMac(input: String): String? {
-            val hex = input.uppercase().filter { it.isLetterOrDigit() }
-            if (hex.length != 12 || hex.any { it !in "0123456789ABCDEF" }) return null
-            return validMac(hex.chunked(2).joinToString(":"))
-        }
+        fun normalizeMac(input: String): String? = BtIdentity.normalize(input)
 
         fun manualBtMac(ctx: Context): String? =
             validMac(ctx.getSharedPreferences(PREFS_BT, Context.MODE_PRIVATE).getString(KEY_MANUAL_MAC, null))
@@ -131,12 +105,10 @@ class ProbeService : Service() {
 
         // Shared resolver so the AirPlay receiver (deviceID), the Bonjour `id`, and the UI all show
         // the SAME value: the user's address if they chose to override, else the detected BT MAC,
-        // else the user's address (phones that hide it), else per-device override, else wlan0, else default.
-        fun resolveDeviceId(ctx: Context): String {
-            val manual = manualBtMac(ctx)
-            if (manual != null && useManualBtMac(ctx)) return manual
-            return btMac(ctx) ?: manual ?: overrideBtMac() ?: wlanMac() ?: "F8:8F:07:45:52:34"
-        }
+        // else the user's address (phones that hide it). A Wi-Fi MAC or another phone's address is not
+        // the identity the car paired with, even if it has the right format.
+        fun resolveDeviceId(ctx: Context): String? =
+            BtIdentity.resolve(btMac(ctx), manualBtMac(ctx), useManualBtMac(ctx))
 
         fun describe(device: BluetoothDevice?): String {
             if (device == null) return "<null device>"
@@ -453,7 +425,12 @@ class ProbeService : Service() {
 
     // Fully root-free Phase-4 bring-up: join the car's AP via WifiNetworkSpecifier, then (once
     // joined + process bound to that network) start the in-app receiver + NsdManager. No su.
-    private fun launchWirelessBringupRootfree(ssid: String, pass: String) {
+    private fun launchWirelessBringupRootfree(ssid: String, pass: String, deviceId: String?) {
+        if (deviceId == null) {
+            LogBus.log("identity: missing phone Bluetooth address; refusing to advertise a fabricated CarPlay id")
+            CarStatus.set("Save your phone's Bluetooth address in the app, then stop and start again")
+            return
+        }
         if (wifiJoin != null) { LogBus.log("wifi: bringup already running"); return }
         LogBus.log("Phase 4 (root-free): joining car AP '$ssid' via WifiNetworkSpecifier …")
         LogBus.log(">>> ACTION: a 'Connect to $ssid?' dialog will pop up on the PHONE — TAP CONNECT NOW (car waits ~25s) <<<")
@@ -462,12 +439,12 @@ class ProbeService : Service() {
         CarStatus.set("Tap CONNECT on the Wi-Fi pop-up to join \"$ssid\"")
         startDiagCapture()
         wifiJoin = WifiJoin(this, onUnavailable = ::onCarWifiUnavailable, onLost = ::onCarWifiLost) { LogBus.log(it) }.also {
-            it.join(ssid, pass) { _ ->
+            it.join(ssid, pass) { network ->
                 // Bound to the car AP network now: keep the radio out of power save and the CPU awake for the
                 // drive (since the engine switch nothing took these: the box receiver's start did), then
                 // drive the session with our engine.
                 holdWifiAwake(true)
-                CpEngineSession.start(this, receiverDeviceId()) { LogBus.log(it) }
+                CpEngineSession.start(this, deviceId, network) { LogBus.log(it) }
             }
         }
     }
@@ -478,20 +455,10 @@ class ProbeService : Service() {
         wifiJoin?.release(); wifiJoin = null
         CarStatus.set("Couldn't join the car's Wi-Fi — waiting for the car to try again")
     }
-    // Car network lost mid-drive: the engine notices its control link die and ends the session itself
-    // (CarTouch.onSessionEnded -> clean app restart), so nothing to do here.
-    private fun onCarWifiLost() {}
-
-    /** The phone's wlan0 MAC (TXT `id`), or null if not readable (apps can't read it on P+). */
-
-    // The phone's real Bluetooth MAC — the identity the car bonded with over iAP2. CarPlay's
-    // device deviceID == this MAC, and the car looks for a Bonjour receiver whose `id` matches
-    // the iAP2-authenticated device (libAppStub: "iAP2 deviceID equal deviceID, then update
-    // bonjour services"). BluetoothAdapter.getAddress() is redacted for apps, so read the
-    // system Secure setting (works unprivileged on this Samsung). Returns uppercase AA:BB:...
-    // Our device identity for the AirPlay receiver (deviceID) and the Bonjour `id`: the real local
-    // BT MAC where readable (dynamic), else the per-device override, else wlan0, else a safe default.
-    private fun receiverDeviceId(): String = resolveDeviceId(this)
+    private fun onCarWifiLost() {
+        pauseSession()
+        CarStatus.set("Car Wi-Fi lost. Stop and start again to reconnect.")
+    }
 
     private fun parseUuid(value: String?): UUID? = try {
         UUID.fromString(value?.trim())
@@ -663,6 +630,8 @@ class ProbeService : Service() {
         sendDetectFirst: Boolean = false,
     ) {
         val peer = describe(socket.remoteDevice)
+        val deviceId = resolveDeviceId(this)
+        LogBus.log("identity: Bluetooth transport and Bonjour id=${deviceId ?: "UNKNOWN (enter phone Bluetooth address)"}")
         val buf = ByteArray(4096)
         val iap2 = Iap2Stream()
         val output = socket.outputStream
@@ -696,10 +665,10 @@ class ProbeService : Service() {
                 // Join the car AP (WifiNetworkSpecifier), then our engine runs the CarPlay session.
                 onWifiConfig = { ssid, pass, _, _ ->
                     socket.remoteDevice?.address?.let { CarPairing.remember(this, it) }   // Start skips discoverable next time
-                    launchWirelessBringupRootfree(ssid, pass)
+                    launchWirelessBringupRootfree(ssid, pass, deviceId)
                 },
                 synAckHandshake = synAckHandshake,
-                phoneBtMac = manualBtMac(this),
+                phoneBtMac = deviceId,
                 manualCarWifi = getSharedPreferences(PREFS_CAR_WIFI, MODE_PRIVATE).let { p ->
                     val ssid = p.getString("ssid", "") ?: ""
                     if (ssid.isBlank()) null else ssid to (p.getString("pass", "") ?: "")

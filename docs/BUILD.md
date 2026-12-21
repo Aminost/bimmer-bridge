@@ -9,6 +9,18 @@
 
 Every push to `main` also triggers a build.
 
+## Direct-download experimental releases
+
+Push a version tag matching `appVersionName`, for example `v0.3.10`.
+The **Build** workflow verifies the version, runs JVM tests, builds the debug APK
+and publishes a GitHub prerelease with an APK and SHA-256 checksum. Download the
+APK directly from the release's **Assets**; no artifact ZIP extraction is needed.
+
+This path uses a CI-generated debug signing key. It does **not** promise in-place
+updates over earlier builds, and the in-app stable-release updater does not select
+prereleases. Preserve settings before uninstalling an APK with a different key.
+The existing `release.yml` production signing checks are unchanged.
+
 ## Option B – Local build
 
 Requirements: JDK 17, Android SDK (compileSdk 36), NDK `27.2.12479018`, CMake `3.22.1`, `git`.

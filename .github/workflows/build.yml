@@ -1,20 +1,35 @@
 name: Build
 
-# Compile check on every push / PR to main. No secrets, so it also runs for fork PRs.
-# Releases are handled separately by release.yml (which signs with the app key).
+# Debug builds on main/PRs; version tags publish an explicitly experimental APK.
+# Production signing remains separate in release.yml.
 
 on:
   workflow_dispatch:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main ]
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Verify release tag matches app version
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION=$(sed -nE 's/^val appVersionName = "([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' app/build.gradle.kts)
+          [ -n "$VERSION" ] && [ "$TAG" = "v$VERSION" ] || {
+            echo "::error::Tag must match appVersionName (v$VERSION)."
+            exit 1
+          }
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -31,8 +46,8 @@ jobs:
       - name: Install NDK + CMake
         run: sdkmanager "ndk;27.2.12479018" "cmake;3.22.1"
 
-      - name: Build debug APK
-        run: ./gradlew --no-daemon assembleBoxwDebug
+      - name: Test and build debug APK
+        run: ./gradlew --no-daemon testBoxwDebugUnitTest assembleBoxwDebug
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
@@ -40,3 +55,42 @@ jobs:
           name: BimmerBridge-debug
           path: app/build/outputs/apk/boxw/debug/app-boxw-debug.apk
           if-no-files-found: error
+
+  publish-experimental:
+    if: github.repository == 'Aminost/bimmer-bridge' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download tested APK
+        uses: actions/download-artifact@v4
+        with:
+          name: BimmerBridge-debug
+          path: apk
+
+      - name: Publish directly installable experimental APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          VERSION="${TAG#v}"
+          APK="BimmerBridge-$VERSION-experimental.apk"
+          mv apk/app-boxw-debug.apk "$APK"
+          sha256sum "$APK" > "$APK.sha256"
+          cat > release-notes.txt <<'NOTES'
+          Experimental Android-to-BMW CarPlay bridge. Compatibility with the reported Entry Evo head unit is not yet confirmed.
+
+          Download the APK asset below directly on your Android phone, then open it to install. The source-code ZIP is not the app.
+
+          This is a debug APK signed by the GitHub Actions build. Its signing key may differ from earlier or locally built APKs. If Android reports a signing mismatch, preserve your settings before uninstalling the old app; uninstalling deletes app data. This is not a production release with a stable signing key.
+
+          See docs/CARPLAY-EVIDENCE.md in the tagged source for the investigation, changes and connection instructions. Test while parked and save the session log.
+
+          Prereleases are installed manually; the in-app stable-release updater does not offer them.
+          NOTES
+          gh release create "$TAG" "$APK" "$APK.sha256" \
+            --repo "$REPO" --verify-tag \
+            --title "BimmerBridge $VERSION (experimental)" \
+            --prerelease --notes-file release-notes.txt

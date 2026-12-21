@@ -24,7 +24,7 @@ class WifiJoin(
     private val log: (String) -> Unit,
 ) {
     private var cm: ConnectivityManager? = null
-    private var callback: ConnectivityManager.NetworkCallback? = null
+    @Volatile private var callback: ConnectivityManager.NetworkCallback? = null
 
     /** [onJoined] fires with the bound [Network] once connected (process is bound to it first). */
     fun join(ssid: String, passphrase: String, onJoined: (Network) -> Unit) {
@@ -43,17 +43,30 @@ class WifiJoin(
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
+                if (callback !== this) return
                 val bound = try { mgr.bindProcessToNetwork(network) } catch (e: Exception) {
                     log("wifi: bindProcessToNetwork threw: ${e.message}"); false
                 }
                 log("wifi: joined '$ssid' (network=$network, boundProcess=$bound) — NO ROOT")
+                if (!bound) {
+                    log("wifi: cannot route the native engine over the car network; stopping this attempt")
+                    this@WifiJoin.onUnavailable()
+                    return
+                }
+                val links = mgr.getLinkProperties(network)
+                log("wifi: car network=$network interface=${links?.interfaceName} addresses=${links?.linkAddresses}")
                 try { onJoined(network) } catch (e: Exception) { log("wifi: onJoined hook failed: ${e.message}") }
             }
             override fun onUnavailable() {
+                if (callback !== this) return
                 log("wifi: join '$ssid' UNAVAILABLE (user declined, wrong pass, or AP not found)")
-                runCatching { onUnavailable() }
+                this@WifiJoin.onUnavailable()
             }
-            override fun onLost(network: Network) { log("wifi: lost '$ssid' network"); runCatching { onLost() } }
+            override fun onLost(network: Network) {
+                if (callback !== this) return
+                log("wifi: lost '$ssid' network")
+                this@WifiJoin.onLost()
+            }
             // Live link state (signal, band, link speed) for the screen-lag diagnostics; no location needed.
             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
                 (caps.transportInfo as? android.net.wifi.WifiInfo)?.let { CarWifiStats.info = it }
@@ -65,14 +78,16 @@ class WifiJoin(
             log("wifi: requesting join to '$ssid' (WifiNetworkSpecifier; a system approval dialog may appear) …")
         } catch (e: Exception) {
             log("wifi: requestNetwork threw: ${e.message}")
+            onUnavailable()
         }
     }
 
     fun release() {
         val mgr = cm ?: return
-        try { mgr.bindProcessToNetwork(null) } catch (_: Exception) {}
-        callback?.let { try { mgr.unregisterNetworkCallback(it) } catch (_: Exception) {} }
+        val old = callback
         callback = null
+        try { mgr.bindProcessToNetwork(null) } catch (_: Exception) {}
+        old?.let { try { mgr.unregisterNetworkCallback(it) } catch (_: Exception) {} }
     }
 }
 

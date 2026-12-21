@@ -21,6 +21,8 @@ object CarStatus {
                val problem: Boolean = false, val needsYou: Boolean = false)
 
     fun view(phase: String = this.phase, running: Boolean = serverRunning): View = when {
+        phase.startsWith("Save this phone's Bluetooth address") || phase.startsWith("Save your phone's Bluetooth address") ->
+            View(Stage.STOPPED, -1, "Phone Bluetooth address needed", "Save your actual phone's address in the card below.", needsYou = true)
         !running || phase.startsWith("Stopped") ->
             View(Stage.STOPPED, -1, "Stopped", "Press Start, then choose CarPlay in the car.")
         phase.startsWith("Waiting for the car") ->
@@ -31,6 +33,12 @@ object CarStatus {
             View(Stage.WIFI, 1, "Tap CONNECT on the Wi-Fi pop-up", "The phone asks before joining the car's Wi-Fi network.", needsYou = true)
         phase.startsWith("Couldn't join") ->
             View(Stage.WIFI, 1, "Couldn't join the car's Wi-Fi", "Waiting for the car to try again in a moment.", problem = true)
+        phase.startsWith("Car Wi-Fi lost") ->
+            View(Stage.WIFI, 1, "Car Wi-Fi lost", "Stop and start again to reconnect.", problem = true, needsYou = true)
+        phase.startsWith("Car Wi-Fi joined; no CarPlay") ->
+            View(Stage.CARPLAY, 2, "Waiting for CarPlay discovery", "No car service resolved yet. Save the log; this does not identify the cause.", needsYou = true)
+        phase.startsWith("CarPlay handshake failed") || phase.startsWith("CarPlay startup failed") ->
+            View(Stage.CARPLAY, 2, "CarPlay connection failed", phase, problem = true, needsYou = true)
         phase.startsWith("On the car's Wi-Fi") ->
             View(Stage.CARPLAY, 2, "Starting CarPlay", "On the car's Wi-Fi; setting up the car's screen and sound…")
         phase.startsWith("CarPlay active") ->

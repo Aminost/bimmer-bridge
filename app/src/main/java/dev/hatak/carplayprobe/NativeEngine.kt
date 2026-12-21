@@ -11,6 +11,7 @@ object NativeEngine {
     init { System.loadLibrary("carplay_engine64") }
 
     @JvmStatic private external fun nativeCreate(deviceId: String, model: String): Long
+    @JvmStatic private external fun nativeListen(h: Long): Int
     @JvmStatic private external fun nativeConnect(h: Long, host: String, port: Int): Int
     @JvmStatic private external fun nativeSendVideo(h: Long, data: ByteArray, isConfig: Int): Int
     @JvmStatic private external fun nativeSendAudio(h: Long, pcm: ByteArray, frames: Int): Int
@@ -48,6 +49,9 @@ object NativeEngine {
 
     /** Connect, pair and bring the session up through RECORD. 0 = started, negative = failed. */
     @JvmStatic fun connect(h: Long, host: String, port: Int): Int = call(h, -1) { nativeConnect(h, host, port) }
+
+    /** Open the control endpoint before Bonjour advertises it. */
+    @JvmStatic fun listen(h: Long): Int = call(h, -1) { nativeListen(h) }
 
     /** One H.264 unit. isConfig=1: "00000001 SPS 00000001 PPS"; otherwise one Annex-B access unit. */
     @JvmStatic fun sendVideo(h: Long, data: ByteArray, isConfig: Int): Int = call(h, -1) { nativeSendVideo(h, data, isConfig) }

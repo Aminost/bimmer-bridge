@@ -244,6 +244,13 @@ class MainActivity : ComponentActivity() {
             permissionLauncher.launch(PERMISSIONS.toTypedArray())
             return
         }
+        if (ProbeService.resolveDeviceId(this) == null) {
+            val message = "Save this phone's Bluetooth address in the app before starting."
+            LogBus.log("identity: $message")
+            CarStatus.set(message)
+            toast(message)
+            return
+        }
         val mode = ContentMode.get(this)
         val needsCapture = mode == ContentMode.MIRROR || (mode == ContentMode.ANDROID_AUTO && AaPanel.enabled(this))
         if (needsCapture && !MirrorSource.ready) {

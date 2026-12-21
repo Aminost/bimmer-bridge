@@ -1,8 +1,10 @@
 package dev.hatak.carplayprobe
 
 import android.content.Context
+import android.net.Network
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
 
 /**
  * Root-free Bonjour advertising for the in-app CarPlay receiver, via Android [NsdManager]
@@ -17,6 +19,7 @@ import android.net.nsd.NsdServiceInfo
 class NsdCarplayAdvertiser(
     private val context: Context,
     private val log: (String) -> Unit,
+    private val network: Network? = null,
 ) {
     companion object {
         const val SERVICE_TYPE = "_carplay-ctrl._tcp"
@@ -51,6 +54,7 @@ class NsdCarplayAdvertiser(
             serviceName = name
             serviceType = type
             this.port = port
+            if (Build.VERSION.SDK_INT >= 33) this.network = this@NsdCarplayAdvertiser.network
             for ((k, v) in attrs) {
                 if (v == null) setAttribute(k, null as String?) else setAttributeBytes(this, k, v)
             }
@@ -133,12 +137,13 @@ class NsdCarplayAdvertiser(
             serviceName = name
             serviceType = SERVICE_TYPE
             this.port = port
+            if (Build.VERSION.SDK_INT >= 33) this.network = this@NsdCarplayAdvertiser.network
             setAttribute("id", deviceId)
             setAttribute("srcvers", SRCVERS)
         }
         val l = object : NsdManager.RegistrationListener {
             override fun onServiceRegistered(s: NsdServiceInfo) {
-                log("nsd: registered '${s.serviceName}' $SERVICE_TYPE port $port (id=$deviceId srcvers=$SRCVERS) — discoverable, NO ROOT")
+                log("nsd: registered '${s.serviceName}' $SERVICE_TYPE port $port (id=$deviceId srcvers=$SRCVERS network=$network)")
             }
             override fun onRegistrationFailed(s: NsdServiceInfo, err: Int) {
                 log("nsd: registration FAILED err=$err")

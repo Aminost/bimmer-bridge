@@ -290,7 +290,12 @@ class DebugActivity : AppCompatActivity() {
             // In the foreground service, like a car session: without it, a phone with strict background limits
             // (Honor) reset the session's sockets ~5 s after another app (the music) came to the front.
             runCatching { startForegroundService(Intent(this, ProbeService::class.java)) }
-            kotlin.concurrent.thread { CpEngineSession.connectDirect(this, ProbeService.resolveDeviceId(this), host) { LogBus.log(it) } }
+            val deviceId = ProbeService.resolveDeviceId(this)
+            if (deviceId == null) {
+                LogBus.log("cpengine: direct connect requires this phone's Bluetooth address; save it in the app first")
+            } else {
+                kotlin.concurrent.thread { CpEngineSession.connectDirect(this, deviceId, host) { LogBus.log(it) } }
+            }
         }
         if (i.getBooleanExtra("eldalttest", false)) {
             val path = (getExternalFilesDir(null) ?: filesDir).absolutePath + "/eldalt.bin"
@@ -644,7 +649,7 @@ class DebugActivity : AppCompatActivity() {
             return
         }
         currentName.text = "Current BT name: ${bt.name}  state: ${adapterStateName(bt.state)}\n" +
-            "CarPlay id (Bonjour): ${ProbeService.resolveDeviceId(this)}  [adapter reports: ${bt.address}]"
+            "CarPlay id (Bonjour): ${ProbeService.resolveDeviceId(this) ?: "UNKNOWN - enter phone Bluetooth address"}  [adapter reports: ${bt.address}]"
         if (btNameField.text.isNullOrEmpty()) btNameField.setText(bt.name)
         refreshBonded(false)
     }

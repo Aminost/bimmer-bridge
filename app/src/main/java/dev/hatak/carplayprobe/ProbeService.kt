@@ -547,7 +547,11 @@ class ProbeService : Service() {
                 // clean (a leftover wifiJoin would block the new join + keep the process bound
                 // to a dead car AP). Done on accept, not disconnect, so a real wireless handoff
                 // that drops BT wouldn't tear down a working receiver.
-                resetPhase4State()
+                // BimmerBridge: with a saved car Wi-Fi, a Bluetooth reconnect must not tear down the Wi-Fi/CarPlay session
+                // that is already waiting for the car's invitation (it took the session down after ~35 s before).
+                if (wifiJoin != null && !getSharedPreferences(PREFS_CAR_WIFI, MODE_PRIVATE).getString("ssid", "").isNullOrBlank())
+                    LogBus.log("Phase 4: car reconnected over Bluetooth — keeping the running Wi-Fi/CarPlay session")
+                else resetPhase4State()
                 readLoop(socket, "server", reply, replyLink, drive)
                 serverClient = null
                 // Handshake never reached Wi-Fi (failed/abandoned): drop the CPU lock so we idle at accept.

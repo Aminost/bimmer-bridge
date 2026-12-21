@@ -35,6 +35,7 @@ class ProbeService : Service() {
         const val ACTION_START_SERVER = "dev.hatak.carplayprobe.START_SERVER"
         const val ACTION_STOP = "dev.hatak.carplayprobe.STOP"
         const val ACTION_CONNECT_CLIENT = "dev.hatak.carplayprobe.CONNECT_CLIENT"
+        const val PREFS_CAR_WIFI = "bimmer_car_wifi"
         const val ACTION_WIFI_TEST = "dev.hatak.carplayprobe.WIFI_TEST"
         // Mirror mode: MainActivity hands over the screen-capture consent result.
         const val ACTION_SET_PROJECTION = "dev.hatak.carplayprobe.SET_PROJECTION"
@@ -695,6 +696,10 @@ class ProbeService : Service() {
                 },
                 synAckHandshake = synAckHandshake,
                 phoneBtMac = manualBtMac(this),
+                manualCarWifi = getSharedPreferences(PREFS_CAR_WIFI, MODE_PRIVATE).let { p ->
+                    val ssid = p.getString("ssid", "") ?: ""
+                    if (ssid.isBlank()) null else ssid to (p.getString("pass", "") ?: "")
+                },
                 deviceNameAndLanguage = (android.provider.Settings.Global.getString(contentResolver,
                     android.provider.Settings.Global.DEVICE_NAME) ?: android.os.Build.MODEL) to java.util.Locale.getDefault().language,
             )

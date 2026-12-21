@@ -557,6 +557,19 @@ class DebugActivity : AppCompatActivity() {
             logView.text = ""
         }
         findViewById<Button>(R.id.shareButton).setOnClickListener { shareLog() }
+        run {
+            val prefs = getSharedPreferences(ProbeService.PREFS_CAR_WIFI, MODE_PRIVATE)
+            val ssidF = findViewById<EditText>(R.id.carWifiSsidField)
+            val passF = findViewById<EditText>(R.id.carWifiPassField)
+            ssidF.setText(prefs.getString("ssid", ""))
+            passF.setText(prefs.getString("pass", ""))
+            findViewById<Button>(R.id.saveCarWifiButton).setOnClickListener {
+                val ssid = ssidF.text.toString().trim(); val pass = passF.text.toString()
+                prefs.edit().putString("ssid", ssid).putString("pass", pass).apply()
+                LogBus.log(if (ssid.isEmpty()) "car Wi-Fi: manual credentials cleared" else "car Wi-Fi: manual credentials saved for '$ssid'")
+                Toast.makeText(this, if (ssid.isEmpty()) "Car Wi-Fi cleared" else "Car Wi-Fi saved", Toast.LENGTH_SHORT).show()
+            }
+        }
 
         val filter = IntentFilter().apply {
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)

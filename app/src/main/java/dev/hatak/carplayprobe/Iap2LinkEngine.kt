@@ -33,6 +33,9 @@ class Iap2LinkEngine(
     private val synAckHandshake: Boolean = true,
     // BimmerBridge: the phone's real Bluetooth MAC (DeviceTransportIdentifierNotification 0x4E0E), if known.
     private val phoneBtMac: String? = null,
+    // BimmerBridge: the car's CarPlay Wi-Fi (SSID, passphrase) entered by the user. On BMW profile A the car never
+    // sends 0x5703 to Android, so after the greeting we join this network ourselves and let CarPlay continue on Wi-Fi.
+    private val manualCarWifi: Pair<String, String>? = null,
     // After auth, declare wireless CarPlay + ask for the car's Wi-Fi creds. Only wanted on the
     // Bluetooth bootstrap; the iAP2-over-Wi-Fi link (CpEngineSession.onCarIap) already runs on those creds.
     private val requestWifiAfterAuth: Boolean = true,
@@ -129,6 +132,10 @@ class Iap2LinkEngine(
         } ?: log("iAP2 driver: phone BT MAC unknown — skipping 0x4E0E (set it in the app)")
         log("iAP2 driver: requesting accessory Wi-Fi configuration (0x5702)")
         sendControl(Iap2Control.REQUEST_ACCESSORY_WIFI_CONFIG, label = "RequestAccessoryWiFiConfigurationInformation")
+        manualCarWifi?.let { (ssid, pass) ->
+            log("iAP2 driver: using the saved car Wi-Fi '$ssid' (manual, no 0x5703 from the car) — joining it now")
+            runCatching { onWifiConfig?.invoke(ssid, pass, 2, 0) }.onFailure { log("manual Wi-Fi hook failed: ${it.message}") }
+        }
     }
     // 0.3.4 test: the car accepted the com.bmw.carplay EA session but sent nothing on it. Off by default now.
     private val OPEN_BMW_EA_SESSION = false

@@ -246,6 +246,32 @@
                     android:layout_weight="1"
                     android:text="@string/share_log" />
             </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="12dp"
+                android:text="BimmerBridge: car CarPlay Wi-Fi (optional, skips the Bluetooth Wi-Fi handover)" />
+
+            <EditText
+                android:id="@+id/carWifiSsidField"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="Car Wi-Fi name, e.g. BMW 77618 CarPlay"
+                android:inputType="text" />
+
+            <EditText
+                android:id="@+id/carWifiPassField"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="Car Wi-Fi password"
+                android:inputType="textVisiblePassword" />
+
+            <Button
+                android:id="@+id/saveCarWifiButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Save car Wi-Fi (empty = off)" />
         </LinearLayout>
     </ScrollView>
 

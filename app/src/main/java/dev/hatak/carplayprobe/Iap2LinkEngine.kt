@@ -260,6 +260,14 @@ class Iap2LinkEngine(
                 msg.params.firstOrNull { it.id == 7 }?.data?.let { d ->
                     carAccepts = (0 until d.size / 2).map { ((d[2 * it].toInt() and 0xff) shl 8) or (d[2 * it + 1].toInt() and 0xff) }.toSet()
                 }
+                msg.params.filter { it.id == 0x0a }.forEach { g ->
+                    val name = String(g.data, Charsets.ISO_8859_1)
+                    if (name.contains("com.bmw.carplay") && g.data.size > 4) {
+                        val id = g.data[4].toInt() and 0xff
+                        bmwCarplayEaId = id
+                        log("iAP2 driver: car offers EA protocol 'com.bmw.carplay' id=0x%02x".format(id))
+                    }
+                }
                 if (!acceptedId) {
                     acceptedId = true
                     log("iAP2 driver: identification received, accepting")
@@ -392,6 +400,23 @@ class Iap2LinkEngine(
         } else log("iAP2 driver: car doesn't accept WirelessCarPlayUpdate (0x4E0D) — not sending it")
         log("iAP2 driver: requesting accessory Wi-Fi configuration (0x5702)")
         sendControl(Iap2Control.REQUEST_ACCESSORY_WIFI_CONFIG, label = "RequestAccessoryWiFiConfigurationInformation")
+        // BimmerBridge experiment (BMW Entry Evo): the car never answers 0x5702 and lists no Wi-Fi message,
+        // but it offers the EA protocol "com.bmw.carplay" and accepts StartExternalAccessoryProtocolSession.
+        // Open that session and log whatever the car sends on it.
+        val eaId = bmwCarplayEaId
+        if (eaId == null) {
+            log("iAP2 driver: car did not offer com.bmw.carplay — no EA session")
+        } else if (carAccepts.isEmpty() || Iap2Control.START_EA_SESSION in carAccepts) {
+            log("iAP2 driver: opening EA session for com.bmw.carplay (protocol 0x%02x, session 1)".format(eaId))
+            sendControl(
+                Iap2Control.START_EA_SESSION,
+                listOf(
+                    Iap2Control.Param(0, byteArrayOf(eaId.toByte())),
+                    Iap2Control.Param(1, byteArrayOf(0x00, 0x01)),
+                ),
+                "StartExternalAccessoryProtocolSession(com.bmw.carplay)"
+            )
+        }
     }
 
     /** Queue a control message as a data packet on the control session. */

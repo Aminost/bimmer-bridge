@@ -641,7 +641,7 @@ class ProbeService : Service() {
                 LogBus.log("Client connecting to ${describe(device)} uuid=$uuid insecure=$insecure replyDetect=$reply")
                 local.connect()
                 LogBus.log("Client connected to ${describe(device)} type=${local.connectionType} maxRx=${local.maxReceivePacketSize}")
-                readLoop(local, "client", reply, replyLink, drive)
+                readLoop(local, "client", reply, replyLink, drive, sendDetectFirst = true)
             } catch (e: Exception) {
                 LogBus.error("Client error", e)
             } finally {
@@ -653,7 +653,10 @@ class ProbeService : Service() {
         }, "rfcomm-client").start()
     }
 
-    private fun readLoop(socket: BluetoothSocket, role: String, reply: Boolean, replyLink: Boolean, drive: Boolean) {
+    private fun readLoop(
+        socket: BluetoothSocket, role: String, reply: Boolean, replyLink: Boolean, drive: Boolean,
+        sendDetectFirst: Boolean = false,
+    ) {
         val peer = describe(socket.remoteDevice)
         val buf = ByteArray(4096)
         val iap2 = Iap2Stream()
@@ -696,6 +699,20 @@ class ProbeService : Service() {
             )
         } else null
 
+        // BimmerBridge experiment (BMW Entry Evo): when WE open the iAP2 channel to the car's service
+        // (UUID ...decacaff), the car accepted but stayed silent and closed after ~1 s. Act like the
+        // initiating side and send the iAP2 detect first, repeating briefly until the car answers.
+        val gotData = java.util.concurrent.atomic.AtomicBoolean(false)
+        if (sendDetectFirst) {
+            Thread({
+                for (i in 1..10) {
+                    if (gotData.get()) break
+                    sendRaw(Iap2Stream.DETECT.copyOf(), "client detect-first ${i}/10")
+                    try { Thread.sleep(150) } catch (e: InterruptedException) { break }
+                }
+            }, "iap2-detect-first").start()
+        }
+
         try {
             val input = socket.inputStream
             while (true) {
@@ -705,6 +722,7 @@ class ProbeService : Service() {
                     break
                 }
                 if (n == 0) continue
+                gotData.set(true)
                 val lines = ArrayList<String>()
                 lines.add("RX $n bytes from $peer [$role] (stream offset $total)")
                 HexDump.lines(buf, n, total).forEach { lines.add("RX $it") }

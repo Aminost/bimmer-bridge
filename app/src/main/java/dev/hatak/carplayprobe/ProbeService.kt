@@ -694,6 +694,7 @@ class ProbeService : Service() {
                     launchWirelessBringupRootfree(ssid, pass)
                 },
                 synAckHandshake = synAckHandshake,
+                phoneBtMac = manualBtMac(this),
                 deviceNameAndLanguage = (android.provider.Settings.Global.getString(contentResolver,
                     android.provider.Settings.Global.DEVICE_NAME) ?: android.os.Build.MODEL) to java.util.Locale.getDefault().language,
             )

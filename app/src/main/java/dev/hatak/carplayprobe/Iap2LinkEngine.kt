@@ -31,6 +31,8 @@ class Iap2LinkEngine(
     // end-to-end success (run 201253) used it; every synAck=false run looped forever
     // (car replies to our stray 0x80 SYN with its own 0xC0 and never advances to IDPS).
     private val synAckHandshake: Boolean = true,
+    // BimmerBridge: the phone's real Bluetooth MAC (DeviceTransportIdentifierNotification 0x4E0E), if known.
+    private val phoneBtMac: String? = null,
     // After auth, declare wireless CarPlay + ask for the car's Wi-Fi creds. Only wanted on the
     // Bluetooth bootstrap; the iAP2-over-Wi-Fi link (CpEngineSession.onCarIap) already runs on those creds.
     private val requestWifiAfterAuth: Boolean = true,
@@ -96,6 +98,38 @@ class Iap2LinkEngine(
     /** Message ids the car declared it accepts from the phone (its IdentificationInformation, param 7). */
     // BimmerBridge: the car's External Accessory protocol id for "com.bmw.carplay" (identification param 0x0a), if any.
     @Volatile private var bmwCarplayEaId: Int? = null
+    @Volatile private var bmwProfileA = false
+
+    private fun nulStr(v: String) = v.toByteArray(Charsets.UTF_8) + byteArrayOf(0)
+
+    /** Real-iPhone order after 0xAA05: 4E0C, 4E0A, 4E0B, 4E09, 4E0D(=1), 4E0E(BT MAC), then 0x5702. */
+    private fun iphoneGreetingBurst() {
+        val (name, lang) = deviceNameAndLanguage ?: ("iPhone" to "de")
+        val uuid = java.util.UUID.nameUUIDFromBytes("bimmerbridge:$name".toByteArray()).toString().uppercase()
+        log("iAP2 driver: BMW profile A — sending full iPhone greeting burst")
+        sendData(CONTROL_SESSION, Iap2Control.build(0x4E0C, listOf(Iap2Control.Param(0, nulStr(uuid)))),
+            "DeviceUUIDUpdate '$uuid' (0x4e0c)")
+        sendData(CONTROL_SESSION, Iap2Car.deviceLanguage(lang), "DeviceLanguageUpdate '$lang' (0x4e0a)")
+        val tz = java.util.TimeZone.getDefault()
+        val now = System.currentTimeMillis()
+        val dstMin = if (tz.inDaylightTime(java.util.Date(now))) tz.dstSavings / 60000 else 0
+        val offMin = tz.getOffset(now) / 60000 - dstMin
+        sendData(CONTROL_SESSION, Iap2Car.deviceTime(now / 1000, offMin, dstMin),
+            "DeviceTimeUpdate (0x4e0b) off=${offMin}min dst=${dstMin}min")
+        sendData(CONTROL_SESSION, Iap2Car.deviceName(name), "DeviceInformationUpdate '$name' (0x4e09)")
+        sendControl(
+            Iap2Control.WIRELESS_CARPLAY_UPDATE,
+            listOf(Iap2Control.Param(0, byteArrayOf(Iap2Control.WIRELESS_CARPLAY_STATUS_AVAILABLE.toByte()))),
+            "WirelessCarPlayUpdate(AVAILABLE)"
+        )
+        phoneBtMac?.let { mac ->
+            sendData(CONTROL_SESSION,
+                Iap2Control.build(Iap2Control.DEVICE_TRANSPORT_IDENTIFIER_NOTIFICATION, listOf(Iap2Control.Param(0, nulStr(mac)))),
+                "DeviceTransportIdentifierNotification '$mac' (0x4e0e)")
+        } ?: log("iAP2 driver: phone BT MAC unknown — skipping 0x4E0E (set it in the app)")
+        log("iAP2 driver: requesting accessory Wi-Fi configuration (0x5702)")
+        sendControl(Iap2Control.REQUEST_ACCESSORY_WIFI_CONFIG, label = "RequestAccessoryWiFiConfigurationInformation")
+    }
     // 0.3.4 test: the car accepted the com.bmw.carplay EA session but sent nothing on it. Off by default now.
     private val OPEN_BMW_EA_SESSION = false
     @Volatile var carAccepts: Set<Int> = emptySet()
@@ -270,6 +304,13 @@ class Iap2LinkEngine(
                         log("iAP2 driver: car offers EA protocol 'com.bmw.carplay' id=0x%02x".format(id))
                     }
                 }
+                val sends = msg.params.firstOrNull { it.id == 6 }?.data?.let { d ->
+                    (0 until d.size / 2).map { ((d[2 * it].toInt() and 0xff) shl 8) or (d[2 * it + 1].toInt() and 0xff) }.toSet()
+                } ?: emptySet()
+                val hasA4a = msg.params.any { it.id == 0x0a && String(it.data, Charsets.ISO_8859_1).contains("bmw.a4a") }
+                bmwProfileA = hasA4a && Iap2Control.ACCESSORY_WIFI_CONFIG !in sends &&
+                    Iap2Control.REQUEST_ACCESSORY_WIFI_CONFIG !in carAccepts
+                log("iAP2 driver: car profile = ${if (bmwProfileA) "BMW A (BMW Apps, no Wi-Fi messages listed)" else if (Iap2Control.ACCESSORY_WIFI_CONFIG in sends) "wireless CarPlay (lists 0x5703)" else "other"}; sends ${sends.size}, accepts ${carAccepts.size}")
                 if (!acceptedId) {
                     acceptedId = true
                     log("iAP2 driver: identification received, accepting")
@@ -381,6 +422,11 @@ class Iap2LinkEngine(
     private fun requestWifi() {
         if (requestedWifi) return
         requestedWifi = true
+        // BimmerBridge: BMW "profile A" (BMW Apps identification: EA com.bmw.a4a*, no 0x5702/0x5703 listed), as
+        // the F44 Entry Evo sends. Behave like a real iPhone: right after AuthenticationSucceeded send the full
+        // device-notification burst in iPhone order (cardeck notes from real iPhone captures), INCLUDING messages
+        // the car didn't list (lists prove presence, not absence), then ask for Wi-Fi.
+        if (bmwProfileA) { iphoneGreetingBurst(); return }
         // Introduce the phone first, as an iPhone does, but only with messages the car lists as accepted
         // (identification param 7). A 2023 MINI (Entry Evo) acked 0x5702 and never answered it without
         // DeviceInformation/Language, while a Raspberry Pi phone sending them got 0x5703 (user report 2026-11-26).

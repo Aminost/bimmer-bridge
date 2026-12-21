@@ -220,7 +220,7 @@ class ProbeService : Service() {
         }
         ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         receiverRegistered = true
-        LogBus.log("Service started, watching ACL/bond events")
+        LogBus.log("Service started, watching ACL/bond events — BimmerBridge ${BuildConfig.VERSION_NAME} (${BuildConfig.GIT_COMMIT})")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

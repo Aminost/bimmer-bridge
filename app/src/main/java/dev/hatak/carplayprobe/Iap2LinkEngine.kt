@@ -96,6 +96,8 @@ class Iap2LinkEngine(
     /** Message ids the car declared it accepts from the phone (its IdentificationInformation, param 7). */
     // BimmerBridge: the car's External Accessory protocol id for "com.bmw.carplay" (identification param 0x0a), if any.
     @Volatile private var bmwCarplayEaId: Int? = null
+    // 0.3.4 test: the car accepted the com.bmw.carplay EA session but sent nothing on it. Off by default now.
+    private val OPEN_BMW_EA_SESSION = false
     @Volatile var carAccepts: Set<Int> = emptySet()
         private set
 
@@ -383,6 +385,14 @@ class Iap2LinkEngine(
         // (identification param 7). A 2023 MINI (Entry Evo) acked 0x5702 and never answered it without
         // DeviceInformation/Language, while a Raspberry Pi phone sending them got 0x5703 (user report 2026-11-26).
         deviceNameAndLanguage?.let { (name, lang) ->
+            // BimmerBridge (BMW Entry Evo): the car lists DeviceUUIDUpdate (0x4E0C) as accepted and an iPhone
+            // sends it after authentication (harbour-sailplay notes). Nobody sent it so far — send a stable UUID.
+            if (0x4E0C in carAccepts) {
+                val uuid = java.util.UUID.nameUUIDFromBytes("bimmerbridge:$name".toByteArray()).toString().uppercase()
+                sendData(CONTROL_SESSION,
+                    Iap2Control.build(0x4E0C, listOf(Iap2Control.Param(0, uuid.toByteArray(Charsets.UTF_8) + 0.toByte()))),
+                    "DeviceUUIDUpdate '$uuid' (0x4e0c)")
+            }
             if (Iap2Car.DEVICE_INFORMATION_UPDATE in carAccepts)
                 sendData(CONTROL_SESSION, Iap2Car.deviceName(name), "DeviceInformationUpdate '$name' (0x4e09)")
             if (Iap2Car.DEVICE_LANGUAGE_UPDATE in carAccepts)
@@ -398,15 +408,21 @@ class Iap2LinkEngine(
                 "WirelessCarPlayUpdate(AVAILABLE)"
             )
         } else log("iAP2 driver: car doesn't accept WirelessCarPlayUpdate (0x4E0D) — not sending it")
-        log("iAP2 driver: requesting accessory Wi-Fi configuration (0x5702)")
-        sendControl(Iap2Control.REQUEST_ACCESSORY_WIFI_CONFIG, label = "RequestAccessoryWiFiConfigurationInformation")
+        // BimmerBridge: only ask for Wi-Fi when the car lists 0x5702 (or sends no list). Some head units restart
+        // iAP2 when they get an unadvertised 0x5702 (harbour-sailplay commit 8537530); the F44 Entry Evo doesn't list it.
+        if (carAccepts.isEmpty() || Iap2Control.REQUEST_ACCESSORY_WIFI_CONFIG in carAccepts) {
+            log("iAP2 driver: requesting accessory Wi-Fi configuration (0x5702)")
+            sendControl(Iap2Control.REQUEST_ACCESSORY_WIFI_CONFIG, label = "RequestAccessoryWiFiConfigurationInformation")
+        } else {
+            log("iAP2 driver: car doesn't list 0x5702 — NOT requesting Wi-Fi; waiting for the car to lead (log everything)")
+        }
         // BimmerBridge experiment (BMW Entry Evo): the car never answers 0x5702 and lists no Wi-Fi message,
         // but it offers the EA protocol "com.bmw.carplay" and accepts StartExternalAccessoryProtocolSession.
         // Open that session and log whatever the car sends on it.
         val eaId = bmwCarplayEaId
         if (eaId == null) {
             log("iAP2 driver: car did not offer com.bmw.carplay — no EA session")
-        } else if (carAccepts.isEmpty() || Iap2Control.START_EA_SESSION in carAccepts) {
+        } else if (OPEN_BMW_EA_SESSION && (carAccepts.isEmpty() || Iap2Control.START_EA_SESSION in carAccepts)) {
             log("iAP2 driver: opening EA session for com.bmw.carplay (protocol 0x%02x, session 1)".format(eaId))
             sendControl(
                 Iap2Control.START_EA_SESSION,

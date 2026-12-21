@@ -347,7 +347,31 @@ class Iap2LinkEngine(
             Iap2Control.START_NOW_PLAYING_UPDATES -> {
                 val req = Iap2Control.parseNowPlayingRequest(msg)
                 log("iAP2 driver: car wants now playing (item ${req.item.sorted()}, playback ${req.playback.sorted()})")
+                if (onNowPlaying == null) {
+                    // BimmerBridge: nobody else answers on the Bluetooth path — the F44 hung up ~15 s after this
+                    // request went unanswered. Answer like an idle iPhone: an empty NowPlayingUpdate.
+                    sendData(CONTROL_SESSION, Iap2Control.build(Iap2Control.NOW_PLAYING_UPDATE), "NowPlayingUpdate (empty) (0x5001)")
+                }
                 runCatching { onNowPlaying?.invoke(req) }.onFailure { log("iAP2 now-playing hook failed: ${it.message}") }
+            }
+            0x4C00 -> {
+                // BimmerBridge: StartMediaLibraryInformation from the F44 (profile A). Answer with one empty local library.
+                val name = deviceNameAndLanguage?.first ?: "iPhone"
+                val uid = java.util.UUID.nameUUIDFromBytes("bimmerbridge-lib:$name".toByteArray()).toString().uppercase()
+                val group = Iap2Control.encodeParams(listOf(
+                    Iap2Control.Param(0, nulStr(name)),
+                    Iap2Control.Param(1, nulStr(uid)),
+                    Iap2Control.Param(2, byteArrayOf(0)),
+                ))
+                log("iAP2 driver: car asks for media library info (0x4C00) — answering 0x4C01")
+                sendData(CONTROL_SESSION, Iap2Control.build(0x4C01, listOf(Iap2Control.Param(0, group))),
+                    "MediaLibraryInformation '$name' (0x4c01)")
+            }
+            0x4C03 -> {
+                val uid = java.util.UUID.nameUUIDFromBytes("bimmerbridge-lib:${deviceNameAndLanguage?.first ?: "iPhone"}".toByteArray()).toString().uppercase()
+                log("iAP2 driver: car asks for media library updates (0x4C03) — answering empty 0x4C04")
+                sendData(CONTROL_SESSION, Iap2Control.build(0x4C04, listOf(Iap2Control.Param(0, nulStr(uid)))),
+                    "MediaLibraryUpdate (empty) (0x4c04)")
             }
             Iap2Control.STOP_NOW_PLAYING_UPDATES -> {
                 log("iAP2 driver: car stopped now playing")

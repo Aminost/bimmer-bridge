@@ -9,11 +9,7 @@ plugins {
 
 // App version: bump appVersionName (major.minor.patch) for each release; versionCode follows from it
 // (1.2.3 -> 10203) so it always increases. The git commit is shown next to it in the app.
-<<<<<<< HEAD
-val appVersionName = "0.3.10"
-=======
 val appVersionName = "0.4.1"
->>>>>>> c2e7518 (Add iPhone-identity spoof (phone-only test) + ESP32 bridge mode)
 val appVersionCode = appVersionName.split(".").map { it.toInt() }
     .let { (major, minor, patch) -> major * 10000 + minor * 100 + patch }
 val gitCommit: String = providers.exec {

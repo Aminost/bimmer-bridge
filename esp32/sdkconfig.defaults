@@ -1,0 +1,17 @@
+# BimmerBridge ESP32 — classic Bluetooth (BR/EDR + SPP) and Wi-Fi coexistence.
+# Target must be a classic ESP32 (ESP32-WROOM). NOT ESP32-S3/C3 (those are BLE-only).
+
+CONFIG_BT_ENABLED=y
+CONFIG_BT_BLUEDROID_ENABLED=y
+CONFIG_BT_CLASSIC_ENABLED=y
+CONFIG_BT_SPP_ENABLED=y
+CONFIG_BT_BLE_ENABLED=n
+
+# Secure Simple Pairing, just-works (no PIN entry on the ESP32).
+CONFIG_BT_SSP_ENABLED=y
+
+# Bluetooth + Wi-Fi share the one radio; enable software coexistence.
+CONFIG_ESP_COEX_SW_COEXIST_ENABLE=y
+
+# A little more log detail while we iterate.
+CONFIG_LOG_DEFAULT_LEVEL_INFO=y

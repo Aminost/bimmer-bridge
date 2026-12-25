@@ -36,6 +36,18 @@ class ProbeService : Service() {
         const val ACTION_STOP = "dev.hatak.carplayprobe.STOP"
         const val ACTION_CONNECT_CLIENT = "dev.hatak.carplayprobe.CONNECT_CLIENT"
         const val PREFS_CAR_WIFI = "bimmer_car_wifi"
+        // ESP32 helper mode: the ESP32 did the Bluetooth iAP2 and opened the car's CarPlay profile,
+        // so the car ties the session to the ESP32's BT MAC. In this mode the phone skips its own
+        // Bluetooth handshake; it just joins the car Wi-Fi and advertises with the ESP32's identity.
+        const val PREFS_ESP32 = "bimmer_esp32"
+        const val ACTION_ESP32_BRIDGE = "dev.hatak.carplayprobe.ESP32_BRIDGE"
+        // iPhone-identity spoof (phone-only test): hardcode an Apple identity at the iAP2 application
+        // level — name "iPhone" + an Apple-OUI transport identifier. This does NOT change the real
+        // Bluetooth hardware MAC/SDP the car reads at pairing (that needs root). It only tests whether
+        // the Entry Evo keys on the iAP2-level identity (then we win, no hardware) or the hardware OUI.
+        const val PREFS_IPHONE = "bimmer_iphone_spoof"
+        // Default transport id uses a real Apple OUI (30:D8:75 = Apple, Inc.) with an arbitrary tail.
+        const val IPHONE_SPOOF_DEFAULT_MAC = "30:D8:75:A1:B2:C3"
         const val ACTION_WIFI_TEST = "dev.hatak.carplayprobe.WIFI_TEST"
         // Mirror mode: MainActivity hands over the screen-capture consent result.
         const val ACTION_SET_PROJECTION = "dev.hatak.carplayprobe.SET_PROJECTION"
@@ -107,8 +119,35 @@ class ProbeService : Service() {
         // the SAME value: the user's address if they chose to override, else the detected BT MAC,
         // else the user's address (phones that hide it). A Wi-Fi MAC or another phone's address is not
         // the identity the car paired with, even if it has the right format.
-        fun resolveDeviceId(ctx: Context): String? =
-            BtIdentity.resolve(btMac(ctx), manualBtMac(ctx), useManualBtMac(ctx))
+        fun resolveDeviceId(ctx: Context): String? {
+            // ESP32 mode wins: the car authenticated the ESP32 over iAP2, so the Bonjour `id`
+            // the car looks for is the ESP32's BT MAC, not the phone's.
+            if (esp32Enabled(ctx)) esp32TransportId(ctx)?.let { return it }
+            // iPhone spoof: the id we claimed over iAP2 must match what we advertise on Wi-Fi.
+            if (iphoneSpoofEnabled(ctx)) return iphoneSpoofMac(ctx)
+            return BtIdentity.resolve(btMac(ctx), manualBtMac(ctx), useManualBtMac(ctx))
+        }
+
+        fun iphoneSpoofEnabled(ctx: Context): Boolean =
+            ctx.getSharedPreferences(PREFS_IPHONE, Context.MODE_PRIVATE).getBoolean("enabled", false)
+        fun setIphoneSpoofEnabled(ctx: Context, on: Boolean) =
+            ctx.getSharedPreferences(PREFS_IPHONE, Context.MODE_PRIVATE).edit().putBoolean("enabled", on).apply()
+        /** The Apple-OUI transport identifier to claim over iAP2 + advertise on Wi-Fi. */
+        fun iphoneSpoofMac(ctx: Context): String =
+            validMac(ctx.getSharedPreferences(PREFS_IPHONE, Context.MODE_PRIVATE).getString("mac", null)) ?: IPHONE_SPOOF_DEFAULT_MAC
+        fun setIphoneSpoofMac(ctx: Context, mac: String?) =
+            ctx.getSharedPreferences(PREFS_IPHONE, Context.MODE_PRIVATE).edit()
+                .putString("mac", validMac(mac) ?: IPHONE_SPOOF_DEFAULT_MAC).apply()
+
+        fun esp32Enabled(ctx: Context): Boolean =
+            ctx.getSharedPreferences(PREFS_ESP32, Context.MODE_PRIVATE).getBoolean("enabled", false)
+        fun setEsp32Enabled(ctx: Context, on: Boolean) =
+            ctx.getSharedPreferences(PREFS_ESP32, Context.MODE_PRIVATE).edit().putBoolean("enabled", on).apply()
+        /** The ESP32's Bluetooth MAC (its DeviceTransportIdentifier), uppercased, or null if unset/invalid. */
+        fun esp32TransportId(ctx: Context): String? =
+            validMac(ctx.getSharedPreferences(PREFS_ESP32, Context.MODE_PRIVATE).getString("transport_id", null))
+        fun setEsp32TransportId(ctx: Context, mac: String?) =
+            ctx.getSharedPreferences(PREFS_ESP32, Context.MODE_PRIVATE).edit().putString("transport_id", mac?.trim()?.uppercase()).apply()
 
         fun describe(device: BluetoothDevice?): String {
             if (device == null) return "<null device>"
@@ -236,6 +275,23 @@ class ProbeService : Service() {
                 wifiJoin?.release()
                 wifiJoin = WifiJoin(this) { LogBus.log(it) }.also {
                     it.join(ssid, pass) { LogBus.log("wifi-test: onJoined fired") }
+                }
+            }
+            ACTION_ESP32_BRIDGE -> {
+                // The ESP32 already did the Bluetooth handshake and opened the car's CarPlay profile.
+                // The phone just joins the car Wi-Fi and runs the video session, advertising as the
+                // ESP32's identity (resolveDeviceId returns the ESP32 transport id in this mode).
+                val id = esp32TransportId(this)
+                val cw = getSharedPreferences(PREFS_CAR_WIFI, MODE_PRIVATE)
+                val ssid = cw.getString("ssid", "") ?: ""
+                val pass = cw.getString("pass", "") ?: ""
+                when {
+                    id == null -> LogBus.log("ESP32 bridge: set the ESP32 transport id (its BT MAC) first")
+                    ssid.isBlank() -> LogBus.log("ESP32 bridge: set the car CarPlay Wi-Fi (SSID/pass) first")
+                    else -> {
+                        LogBus.log("ESP32 bridge: advertising as $id, joining car Wi-Fi '$ssid'")
+                        launchWirelessBringupRootfree(ssid, pass, id)
+                    }
                 }
             }
             ACTION_AUTO_START -> {
@@ -668,13 +724,16 @@ class ProbeService : Service() {
                     launchWirelessBringupRootfree(ssid, pass, deviceId)
                 },
                 synAckHandshake = synAckHandshake,
+                // phoneBtMac = deviceId, which resolveDeviceId() already maps to the Apple-OUI spoof id
+                // when iPhone spoof is on (or the ESP32 id in ESP32 mode), else the phone's real MAC.
                 phoneBtMac = deviceId,
                 manualCarWifi = getSharedPreferences(PREFS_CAR_WIFI, MODE_PRIVATE).let { p ->
                     val ssid = p.getString("ssid", "") ?: ""
                     if (ssid.isBlank()) null else ssid to (p.getString("pass", "") ?: "")
                 },
-                deviceNameAndLanguage = (android.provider.Settings.Global.getString(contentResolver,
-                    android.provider.Settings.Global.DEVICE_NAME) ?: android.os.Build.MODEL) to java.util.Locale.getDefault().language,
+                deviceNameAndLanguage = (if (iphoneSpoofEnabled(this)) "iPhone"
+                    else (android.provider.Settings.Global.getString(contentResolver,
+                        android.provider.Settings.Global.DEVICE_NAME) ?: android.os.Build.MODEL)) to java.util.Locale.getDefault().language,
             )
         } else null
 

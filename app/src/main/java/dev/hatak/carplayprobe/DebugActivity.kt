@@ -95,6 +95,14 @@ class DebugActivity : AppCompatActivity() {
             aaCarTestPending = false
             contentStatus.postDelayed({ aaCarTest() }, 1500)   // the service sets up the projection first
         }
+        if (esp32StartPending && r.resultCode == Activity.RESULT_OK) {
+            esp32StartPending = false
+            // Projection is set now; tell the service to join the car Wi-Fi and run the session.
+            contentStatus.postDelayed({
+                ContextCompat.startForegroundService(this,
+                    Intent(this, ProbeService::class.java).setAction(ProbeService.ACTION_ESP32_BRIDGE))
+            }, 1200)
+        }
         if (mirrorTestPending && r.resultCode == Activity.RESULT_OK) {
             mirrorTestPending = false
             // Desk test: run the encoder standalone on the mirror (native drops frames: no car session).
@@ -108,6 +116,7 @@ class DebugActivity : AppCompatActivity() {
     }
     private var mirrorTestPending = false
     private var aaCarTestPending = false
+    private var esp32StartPending = false
     private fun aaCarTest() {
         ContentMode.set(this, ContentMode.ANDROID_AUTO)
         ScreenEncoder.appContext = applicationContext
@@ -573,6 +582,59 @@ class DebugActivity : AppCompatActivity() {
                 prefs.edit().putString("ssid", ssid).putString("pass", pass).apply()
                 LogBus.log(if (ssid.isEmpty()) "car Wi-Fi: manual credentials cleared" else "car Wi-Fi: manual credentials saved for '$ssid'")
                 Toast.makeText(this, if (ssid.isEmpty()) "Car Wi-Fi cleared" else "Car Wi-Fi saved", Toast.LENGTH_SHORT).show()
+            }
+        }
+        run {
+            val enabled = findViewById<android.widget.CheckBox>(R.id.esp32EnabledCheck)
+            val idF = findViewById<EditText>(R.id.esp32IdField)
+            enabled.isChecked = ProbeService.esp32Enabled(this)
+            idF.setText(ProbeService.esp32TransportId(this) ?: "")
+            enabled.setOnCheckedChangeListener { _, on ->
+                ProbeService.setEsp32Enabled(this, on)
+                LogBus.log("ESP32 bridge ${if (on) "enabled" else "disabled"}")
+            }
+            idF.setOnFocusChangeListener { _, hasFocus ->
+                if (!hasFocus) ProbeService.setEsp32TransportId(this, idF.text.toString())
+            }
+            findViewById<Button>(R.id.esp32ReadButton).setOnClickListener {
+                Thread {
+                    val msg = Esp32Bridge.syncInto(this)
+                    runOnUiThread {
+                        LogBus.log(msg)
+                        idF.setText(ProbeService.esp32TransportId(this) ?: "")
+                        findViewById<EditText>(R.id.carWifiSsidField).setText(
+                            getSharedPreferences(ProbeService.PREFS_CAR_WIFI, MODE_PRIVATE).getString("ssid", ""))
+                        findViewById<EditText>(R.id.carWifiPassField).setText(
+                            getSharedPreferences(ProbeService.PREFS_CAR_WIFI, MODE_PRIVATE).getString("pass", ""))
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
+                }.start()
+            }
+            findViewById<Button>(R.id.esp32StartButton).setOnClickListener {
+                ProbeService.setEsp32TransportId(this, idF.text.toString())
+                ProbeService.setEsp32Enabled(this, true)
+                enabled.isChecked = true
+                if (ProbeService.esp32TransportId(this) == null) {
+                    Toast.makeText(this, "Enter the ESP32 Bluetooth MAC first", Toast.LENGTH_LONG).show(); return@setOnClickListener
+                }
+                // Grab screen capture, then captureLauncher sends ACTION_ESP32_BRIDGE.
+                esp32StartPending = true
+                captureLauncher.launch(getSystemService(android.media.projection.MediaProjectionManager::class.java).createScreenCaptureIntent())
+            }
+        }
+        run {
+            val check = findViewById<android.widget.CheckBox>(R.id.iphoneSpoofCheck)
+            val macF = findViewById<EditText>(R.id.iphoneMacField)
+            check.isChecked = ProbeService.iphoneSpoofEnabled(this)
+            macF.setText(ProbeService.iphoneSpoofMac(this))
+            check.setOnCheckedChangeListener { _, on ->
+                ProbeService.setIphoneSpoofMac(this, macF.text.toString())
+                ProbeService.setIphoneSpoofEnabled(this, on)
+                LogBus.log(if (on) "iPhone identity spoof ON (iAP2 name=iPhone, id=${ProbeService.iphoneSpoofMac(this)}) — restart the server to apply"
+                           else "iPhone identity spoof OFF")
+            }
+            macF.setOnFocusChangeListener { _, hasFocus ->
+                if (!hasFocus) ProbeService.setIphoneSpoofMac(this, macF.text.toString())
             }
         }
 

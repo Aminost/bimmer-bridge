@@ -272,6 +272,56 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:text="Save car Wi-Fi (empty = off)" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="16dp"
+                android:text="ESP32 bridge: the ESP32 poses as Apple over Bluetooth and opens CarPlay; the phone just runs the video." />
+
+            <CheckBox
+                android:id="@+id/esp32EnabledCheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Use ESP32 bridge (advertise as the ESP32)" />
+
+            <EditText
+                android:id="@+id/esp32IdField"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="ESP32 Bluetooth MAC, e.g. AA:BB:CC:DD:EE:FF"
+                android:inputType="textCapCharacters" />
+
+            <Button
+                android:id="@+id/esp32ReadButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Read from ESP32 (join its BimmerBridge Wi-Fi first)" />
+
+            <Button
+                android:id="@+id/esp32StartButton"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Start ESP32 bridge (rejoin car Wi-Fi + run video)" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:paddingTop="16dp"
+                android:text="iPhone identity spoof (phone-only test): claims an Apple name + Apple-OUI id over iAP2. Does NOT change the hardware MAC." />
+
+            <CheckBox
+                android:id="@+id/iphoneSpoofCheck"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Spoof iPhone identity in iAP2" />
+
+            <EditText
+                android:id="@+id/iphoneMacField"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:hint="Apple-OUI MAC, e.g. 30:D8:75:A1:B2:C3"
+                android:inputType="textCapCharacters" />
         </LinearLayout>
     </ScrollView>
 

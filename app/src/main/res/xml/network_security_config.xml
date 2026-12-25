@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Allow plain HTTP only to the BimmerBridge ESP32's SoftAP (192.168.4.1). Everything else stays
+     cleartext-blocked. The ESP32 serves its tiny status page over HTTP on its own Wi-Fi. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">192.168.4.1</domain>
+    </domain-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>
